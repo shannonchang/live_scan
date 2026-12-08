@@ -10194,11 +10194,16 @@ function findAlignmentPattern(matrix, alignmentPatternQuads, topRight, topLeft, 
 var LEFT=/^[A-Z]{2}\d{8}\d{7}\d{4}[0-9A-Fa-f]{16}\d{8}\d{8}[\x20-\x7e]{24}/;
 var KEY="einvoice_scans_v1";
 var items=[]; // each: 77-char string
+var est={}; var KEY2="einvoice_est_v1";
 var $=function(id){return document.getElementById(id)};
 var logEl=$("log"),listEl=$("list"),nEl=$("n");
 
 function load(){try{var s=localStorage.getItem(KEY);if(s){var a=JSON.parse(s);if(Array.isArray(a))items=a.filter(function(x){return typeof x==="string"&&x.length===77})}}catch(e){}}
-function save(){try{localStorage.setItem(KEY,JSON.stringify(items))}catch(e){}}
+function save(){try{localStorage.setItem(KEY,JSON.stringify(items));localStorage.setItem(KEY2,JSON.stringify(est))}catch(e){}}
+function loadEst(){try{var s=localStorage.getItem(KEY2);if(s){var o=JSON.parse(s);if(o&&typeof o==="object")est=o}}catch(e){}}
+function exportText(){return items.map(function(s){return est[s.slice(0,10)]?s+" #est":s}).join("\n")}
+function hex8(n){var h=n.toString(16).toUpperCase();return "00000000".slice(h.length)+h}
+function estimate(i){var s=items[i],p=parse(s);if(p.total<=0)return;var sales=Math.floor((p.total*100+52)/105);items[i]=s.slice(0,21)+hex8(sales)+s.slice(29);est[p.no]=1;save();render()}
 
 function say(msg,bad){var d=document.createElement("div");if(bad)d.className="bad";d.textContent=msg;logEl.insertBefore(d,logEl.firstChild);while(logEl.childNodes.length>4)logEl.removeChild(logEl.lastChild);return d}
 
@@ -10217,17 +10222,26 @@ function render(){
     var x=document.createElement("button");x.className="x";x.textContent="✕";x.setAttribute("aria-label","刪除");
     x.onclick=function(){items.splice(i,1);save();render()};
     var b=document.createElement("div");b.className="mut";
-    b.textContent="民國 "+fmtDate(p.date)+"　賣方 "+p.seller+"　含稅 "+p.total.toLocaleString();
+    b.textContent="民國 "+fmtDate(p.date)+"　賣方 "+p.seller+"　含稅 "+p.total.toLocaleString()+(p.sales>0?"　銷售額 "+p.sales.toLocaleString()+"　稅額 "+p.tax.toLocaleString():"");
     row.appendChild(a);row.appendChild(x);row.appendChild(b);
-    var w=[];
+    var w=[],isEst=!!est[p.no];
     if(p.buyer==="00000000")w.push("買方沒有統編，不能申報進項扣抵");
-    if(p.sales===0&&p.total>0)w.push("銷售額為 0，需人工確認");
-    if(w.length){var d=document.createElement("div");d.className="warn";d.textContent="⚠ "+w.join("；");row.appendChild(d)}
+    if(p.sales===0&&p.total>0){
+      w.push("QR Code 沒有銷售額，無法算稅額");
+      var eb=document.createElement("button");eb.textContent="按 5% 試算（銷售額＝含稅÷1.05）";
+      eb.style.cssText="grid-column:1/-1;padding:8px;font-size:14px;margin-top:4px";
+      eb.onclick=function(){estimate(i)};
+      row.appendChild(eb);
+    }
+    if(isEst)w.push("銷售額是試算值，請對照發票上印的銷售額／稅額");
+    else if(p.sales>0&&Math.abs(p.tax-Math.round(p.sales*0.05))>1)w.push("稅額不是 5%（免稅、零稅率或特種稅率？請核對）");
+    if(p.total<p.sales)w.push("總計小於銷售額，資料異常");
+    if(w.length){var d=document.createElement("div");d.className="warn";d.textContent="⚠ "+w.join("；");row.insertBefore(d,row.children[2]?row.children[2].nextSibling:null)}
     listEl.appendChild(row);
   });
   var has=items.length>0;
   $("dl").disabled=!has;$("cp").disabled=!has;$("clr").disabled=!has;
-  var txt=items.join("\n");
+  var txt=exportText();
   $("box").value=txt;
   $("boxcard").hidden=!has;
 }
@@ -10358,7 +10372,7 @@ document.addEventListener("visibilitychange",function(){if(document.hidden&&live
 var dlApi=null;
 if(window.claude&&claude.use){claude.use("downloads").then(function(d){dlApi=d}).catch(function(){})}
 $("dl").onclick=async function(){
-  var data=items.join("\n")+"\n";
+  var data=exportText()+"\n";
   try{
     if(dlApi){await dlApi.save({filename:"scans.txt",data:data});say("已儲存 scans.txt");return}
     var u=URL.createObjectURL(new Blob([data],{type:"text/plain;charset=utf-8"})),a=document.createElement("a");
@@ -10367,16 +10381,16 @@ $("dl").onclick=async function(){
   }catch(e){say(e&&e.code==="declined"?"已取消":"下載失敗，請改用「複製全部」",true)}
 };
 $("cp").onclick=async function(){
-  var t=items.join("\n")+"\n";
+  var t=exportText()+"\n";
   try{await navigator.clipboard.writeText(t);say("已複製 "+items.length+" 筆，貼到記事本存成 scans.txt")}
   catch(e){var b=$("box");b.focus();b.select();say("請長按下方文字框，全選後複製",true)}
 };
 $("clr").onclick=function(){
-  if($("clr").dataset.arm==="1"){items=[];save();render();$("clr").textContent="全部清除";$("clr").dataset.arm="0";return}
+  if($("clr").dataset.arm==="1"){items=[];est={};save();render();$("clr").textContent="全部清除";$("clr").dataset.arm="0";return}
   $("clr").dataset.arm="1";$("clr").textContent="再按一次確認清除";
   setTimeout(function(){$("clr").dataset.arm="0";$("clr").textContent="全部清除"},3000);
 };
-load();render();
+load();loadEst();render();
 })();
 </script>
 </body>
